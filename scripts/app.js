@@ -159,7 +159,7 @@
   }
 
   async function loadBatch(size, requestToken) {
-    if (isLoading || maxReached) return;
+    if (requestToken !== catalogRequestToken || isLoading || maxReached) return;
     const remaining = SETTINGS.max - shownCount;
     if (remaining <= 0) {
       maxReached = true;
