@@ -16,6 +16,8 @@
   let currentFilter = 'all';
   let currentQuery = '';
   let feedObserver = null;
+  let pageTimer = 0;
+  let pageFailed = false;
   let modalCloseTimer = 0;
   let catalogRequestToken = 0;
   let searchTimer = 0;
@@ -153,13 +155,24 @@
   function syncFeedState() {
     const sentinel = byId('sentinel');
     const gate = byId('authGate');
+    gate.classList.toggle('show', Number(totalAvailable) > 0);
+    if (pageFailed) {
+      const token = catalogRequestToken;
+      const retry = createTextElement('button', 'chip', 'Не удалось загрузить ещё. Повторить');
+      retry.type = 'button';
+      retry.addEventListener('click', () => void loadBatch(SETTINGS.batch, token));
+      sentinel.replaceChildren(retry);
+      return;
+    }
     const showSpinner = isLoading || (!maxReached && canLoadMore());
     sentinel.innerHTML = showSpinner ? '<div class="spinner"></div>' : '';
-    gate.classList.toggle('show', Number(totalAvailable) > 0);
   }
 
   async function loadBatch(size, requestToken) {
-    if (isLoading || maxReached) return;
+    if (requestToken !== catalogRequestToken || isLoading || maxReached) return;
+    feedObserver?.disconnect();
+    clearTimeout(pageTimer);
+    pageFailed = false;
     const remaining = SETTINGS.max - shownCount;
     if (remaining <= 0) {
       maxReached = true;
@@ -195,34 +208,35 @@
 
       shownCount += items.length;
       maxReached = shownCount >= Math.min(totalAvailable, SETTINGS.max) || items.length === 0 || payload.hasMore === false;
-      syncFeedState();
     } catch (error) {
       if (requestToken !== catalogRequestToken) return;
-      totalAvailable = 0;
-      maxReached = true;
       if (shownCount === 0) {
+        totalAvailable = 0;
+        maxReached = true;
         renderLoadError();
+      } else {
+        pageFailed = true;
       }
-      syncFeedState();
     } finally {
       if (requestToken === catalogRequestToken) {
         isLoading = false;
         syncFeedState();
+        // A visible sentinel may never cross the threshold again after a short page.
+        if (!maxReached && !pageFailed) setupObserver(requestToken);
       }
     }
   }
 
-  function setupObserver() {
+  function setupObserver(token) {
     const sentinel = byId('sentinel');
-    if (feedObserver) feedObserver.disconnect();
-    feedObserver = new IntersectionObserver((entries) => {
-      if (entries[0].isIntersecting && !maxReached && !isLoading) {
-        const token = catalogRequestToken;
-        setTimeout(() => {
-          void loadBatch(SETTINGS.batch, token);
-        }, 220);
+    const observer = new IntersectionObserver((entries) => {
+      if (feedObserver !== observer || token !== catalogRequestToken || isLoading || pageFailed) return;
+      clearTimeout(pageTimer);
+      if (entries[entries.length - 1].isIntersecting) {
+        pageTimer = setTimeout(() => void loadBatch(SETTINGS.batch, token), 220);
       }
     }, { rootMargin: '220px' });
+    feedObserver = observer;
     feedObserver.observe(sentinel);
   }
 
@@ -241,7 +255,6 @@
     renderFilterChips();
     syncSidebarFilterState();
     syncSearchInputs(currentQuery);
-    syncFeedState();
     await loadBatch(SETTINGS.initial, catalogRequestToken);
   }
 
@@ -662,7 +675,6 @@
   bindRegisterInputs();
   bindSearchInputs();
   renderFilterChips();
-  setupObserver();
   void applyCatalogView({ filter: 'all', query: '' });
   showWelcomeOverlay();
   maybeOpenAuthFromLocation();
